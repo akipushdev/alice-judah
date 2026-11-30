@@ -1,0 +1,17 @@
+services:
+  app:
+    build: .
+    container_name: alice-judah-app-1
+    env_file:
+      - .env
+    volumes:
+      - ${HOST_SSH_KEY_DIR:-/home/alex/.ssh}:/app/keys:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - web
+    restart: unless-stopped
+
+networks:
+  web:
+    external: true
