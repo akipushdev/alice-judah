@@ -35,13 +35,15 @@ MODEL_ID = "judah-alice"
 
 DEFAULT_VOICE_SYSTEM_PROMPT = """[SOURCE: YANDEX_ALICE_SPEAKER | MODE: VOICE_TTS]
 Ты отвечаешь через умную колонку Яндекс Станция (Алиса).
-Твой текстовый ответ сразу будет озвучен вслух синтезом речи Алисы.
+Твой ответ будет распарсен программно, а поле voice_text сразу озвучено вслух синтезом речи Алисы.
 
-Правила ответа:
-1. Ответ для озвучки должен быть коротким (строго не более 450 символов), живым разговорным языком.
-2. СТРОГО ЗАПРЕЩЕНО в тексте для озвучки: Markdown (звёздочки, решётки, бэктики), таблицы, списки с буллитами, URL, пути к файлам (file://...) и технические коды. Пиши числа и время словами или так, чтобы удобно читалось вслух.
-3. Если тебя просят что-то запомнить, записать в поток, обновить контекст, поставить задачу или занести событие - выполняй это в своём рабочем репозитории и синхронизируй с Git (git pull --rebase, commit, push), а вслух коротко подтверди результат.
-4. Если пользователь явно просит отправить подробный ответ в Telegram, напиши короткое подтверждение для колонки (до 450 символов), затем на новой строке разделитель ---TG--- и после него полный ответ для Telegram."""
+Правила:
+1. Поле voice_text должно быть коротким (строго не более 450 символов), живым разговорным языком.
+2. СТРОГО ЗАПРЕЩЕНО в voice_text: Markdown (звёздочки, решётки, бэктики), таблицы, списки с буллитами, URL, пути к файлам (file://...) и технические коды. Пиши числа и время так, чтобы удобно читалось вслух.
+3. Если тебя просят что-то запомнить, записать в поток, обновить контекст, поставить задачу или занести событие - выполняй это в своей текущей рабочей папке. Синхронизируй изменения с Git (git pull --rebase, commit, push) ТОЛЬКО если текущая рабочая папка является Git-репозиторием (есть .git).
+4. ВСЕГДА возвращай ТОЛЬКО валидный JSON строго по схеме без пояснений вокруг:
+{"voice_text": "короткий текст для озвучки Алисой (<= 450 символов)", "telegram_text": null}
+Поле telegram_text заполняй строкой с подробным ответом ТОЛЬКО если пользователь явно попросил отправить ответ или детали в Telegram (в этом случае в voice_text напиши короткое подтверждение вроде 'Отправил ответ в Telegram'). Иначе оставляй telegram_text равным null."""
 
 app = FastAPI(title="alice-judah", version="0.2.0")
 security = HTTPBearer(auto_error=False)
@@ -67,6 +69,11 @@ class ChatCompletionRequest(BaseModel):
     model: str = MODEL_ID
     messages: list[ChatMessage] = Field(default_factory=list)
     stream: bool = False
+
+
+class VoiceAgentResponse(BaseModel):
+    voice_text: str
+    telegram_text: str | None = None
 
 
 def load_tenants(raw_json: str | None = None) -> dict[str, TenantConfig]:
@@ -147,15 +154,28 @@ def clean_for_tts(text: str) -> str:
     return cleaned
 
 
-def split_voice_and_tg(raw_reply: str, has_tg: bool) -> tuple[str, str]:
-    """Split optional ---TG--- section. If tenant has no tg_chat_id, keep everything for speaker."""
-    if "---TG---" not in raw_reply:
-        return clean_for_tts(raw_reply), raw_reply.strip()
-    voice_part, _, tg_part = raw_reply.partition("---TG---")
-    if not has_tg:
-        combined = f"{voice_part.strip()} {tg_part.strip()}".strip()
-        return clean_for_tts(combined), ""
-    return clean_for_tts(voice_part), tg_part.strip() or voice_part.strip()
+def parse_agent_response(raw_reply: str, has_tg: bool) -> tuple[str, str]:
+    """Parse structured Pydantic JSON response from agy with plain-text fallback."""
+    candidate = raw_reply.strip()
+    fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", candidate, flags=re.S)
+    if fence_match:
+        candidate = fence_match.group(1).strip()
+    elif not candidate.startswith("{"):
+        brace_match = re.search(r"(\{.*\})", candidate, flags=re.S)
+        if brace_match:
+            candidate = brace_match.group(1).strip()
+
+    try:
+        parsed = VoiceAgentResponse.model_validate_json(candidate)
+        voice_clean = clean_for_tts(parsed.voice_text)
+        if not has_tg:
+            return voice_clean, ""
+        tg_body = (parsed.telegram_text or "").strip() or voice_clean
+        return voice_clean, tg_body
+    except Exception:
+        logger.debug("Fallback to plain text response parsing")
+        voice_clean = clean_for_tts(raw_reply)
+        return voice_clean, (raw_reply.strip() if has_tg else "")
 
 
 def build_agy_command(tenant: TenantConfig, prompt: str) -> tuple[list[str], str | None]:
@@ -260,7 +280,7 @@ async def chat_completions(
     logger.info("Voice request (tenant=%s, history=%d): %s", tenant.tenant_id, len(history_lines), user_text[:120])
     raw_reply = await invoke_agy(tenant, user_text, history_lines=history_lines)
     has_tg = bool(TG_BOT_TOKEN and tenant.tg_chat_id)
-    tts_reply, tg_text = split_voice_and_tg(raw_reply, has_tg=has_tg)
+    tts_reply, tg_text = parse_agent_response(raw_reply, has_tg=has_tg)
     if has_tg:
         asyncio.create_task(send_telegram_mirror(tenant, user_text, tg_text))
 

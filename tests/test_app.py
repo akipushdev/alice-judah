@@ -58,7 +58,7 @@ def test_routing_by_token_and_tg_split():
     async def fake_invoke(tenant, user_text, history_lines=None):
         captured["tenant_id"] = tenant.tenant_id
         captured["workspace"] = tenant.workspace_dir
-        return "Отправил в Telegram.---TG---**Полный** отчёт"
+        return '```json\n{"voice_text": "Отправил в Telegram.", "telegram_text": "**Полный** отчёт"}\n```'
 
     mirror_mock = AsyncMock()
     with (
@@ -75,6 +75,7 @@ def test_routing_by_token_and_tg_split():
     assert captured["workspace"] == "/home/agent/ai/engram"
     assert res.json()["choices"][0]["message"]["content"] == "Отправил в Telegram."
     mirror_mock.assert_awaited_once()
+    assert mirror_mock.await_args.args[2] == "**Полный** отчёт"
 
 
 def test_tenant_without_tg_chat_id_skips_telegram():
@@ -84,7 +85,7 @@ def test_tenant_without_tg_chat_id_skips_telegram():
     async def fake_invoke(tenant, user_text, history_lines=None):
         captured["tenant_id"] = tenant.tenant_id
         captured["workspace"] = tenant.workspace_dir
-        return "Короткий ответ.---TG---Дополнение"
+        return '{"voice_text": "Короткий ответ.", "telegram_text": null}'
 
     mirror_mock = AsyncMock()
     with (
@@ -99,8 +100,14 @@ def test_tenant_without_tg_chat_id_skips_telegram():
     assert res.status_code == 200
     assert captured["tenant_id"] == "1615290892"
     assert captured["workspace"] == "/home/agent/data/judah/users/1615290892"
-    assert res.json()["choices"][0]["message"]["content"] == "Короткий ответ. Дополнение"
+    assert res.json()["choices"][0]["message"]["content"] == "Короткий ответ."
     mirror_mock.assert_not_awaited()
+
+
+def test_plain_text_fallback():
+    voice, tg = main_mod.parse_agent_response("**Обычный** текст без JSON", has_tg=True)
+    assert voice == "Обычный текст без JSON"
+    assert tg == "**Обычный** текст без JSON"
 
 
 def test_dialogue_history_passed_to_agy():
