@@ -1,4 +1,4 @@
-"""Unit tests for alice-judah OpenAI voice bridge."""
+"""Unit tests for multi-tenant alice-judah OpenAI voice bridge."""
 
 from __future__ import annotations
 
@@ -8,7 +8,26 @@ from fastapi.testclient import TestClient
 
 import app.main as main_mod
 
-main_mod.VOICE_API_TOKEN = "test-secret"
+TEST_TENANTS = [
+    {
+        "tenant_id": "78694706",
+        "name": "Alex",
+        "token": "token-alex",
+        "workspace_dir": "/home/agent/ai/engram",
+        "tg_chat_id": "78694706",
+    },
+    {
+        "tenant_id": "1615290892",
+        "name": "Alexa",
+        "token": "token-alexa",
+        "workspace_dir": "/home/agent/data/judah/users/1615290892",
+        "tg_chat_id": "",
+    },
+]
+
+main_mod.TENANTS_BY_TOKEN = main_mod.load_tenants(
+    __import__("json").dumps(TEST_TENANTS)
+)
 client = TestClient(main_mod.app)
 
 
@@ -16,11 +35,13 @@ def test_health():
     res = client.get("/health")
     assert res.status_code == 200
     assert res.json()["status"] == "ok"
+    assert res.json()["tenants"] == 2
 
 
-def test_models_requires_auth():
+def test_models_requires_valid_tenant_token():
     assert client.get("/v1/models").status_code == 401
-    res = client.get("/v1/models", headers={"Authorization": "Bearer test-secret"})
+    assert client.get("/v1/models", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    res = client.get("/v1/models", headers={"Authorization": "Bearer token-alex"})
     assert res.status_code == 200
     assert res.json()["data"][0]["id"] == "judah-alice"
 
@@ -30,19 +51,53 @@ def test_clean_for_tts():
     assert main_mod.clean_for_tts(raw) == "Готово, записал в notes.md. Детали: ok"
 
 
-def test_chat_completions_strips_markdown():
+def test_routing_by_token_and_tg_split():
+    main_mod.TG_BOT_TOKEN = "bot-secret"
+    captured = {}
+
+    async def fake_invoke(tenant, user_text):
+        captured["tenant_id"] = tenant.tenant_id
+        captured["workspace"] = tenant.workspace_dir
+        return "Отправил в Telegram.---TG---**Полный** отчёт"
+
+    mirror_mock = AsyncMock()
     with (
-        patch.object(main_mod, "invoke_agy", new=AsyncMock(return_value="**Привет**, всё `чисто`.")),
-        patch.object(main_mod, "send_telegram_mirror", new=AsyncMock()),
+        patch.object(main_mod, "invoke_agy", side_effect=fake_invoke),
+        patch.object(main_mod, "send_telegram_mirror", new=mirror_mock),
     ):
         res = client.post(
             "/v1/chat/completions",
-            headers={"Authorization": "Bearer test-secret"},
-            json={
-                "model": "judah-alice",
-                "messages": [{"role": "user", "content": "Что у меня на сегодня?"}],
-            },
+            headers={"Authorization": "Bearer token-alex"},
+            json={"model": "judah-alice", "messages": [{"role": "user", "content": "Пришли план"}]},
         )
     assert res.status_code == 200
-    data = res.json()
-    assert data["choices"][0]["message"]["content"] == "Привет, всё чисто."
+    assert captured["tenant_id"] == "78694706"
+    assert captured["workspace"] == "/home/agent/ai/engram"
+    assert res.json()["choices"][0]["message"]["content"] == "Отправил в Telegram."
+    mirror_mock.assert_awaited_once()
+
+
+def test_tenant_without_tg_chat_id_skips_telegram():
+    main_mod.TG_BOT_TOKEN = "bot-secret"
+    captured = {}
+
+    async def fake_invoke(tenant, user_text):
+        captured["tenant_id"] = tenant.tenant_id
+        captured["workspace"] = tenant.workspace_dir
+        return "Короткий ответ.---TG---Дополнение"
+
+    mirror_mock = AsyncMock()
+    with (
+        patch.object(main_mod, "invoke_agy", side_effect=fake_invoke),
+        patch.object(main_mod, "send_telegram_mirror", new=mirror_mock),
+    ):
+        res = client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": "Bearer token-alexa"},
+            json={"model": "judah-alice", "messages": [{"role": "user", "content": "Привет"}]},
+        )
+    assert res.status_code == 200
+    assert captured["tenant_id"] == "1615290892"
+    assert captured["workspace"] == "/home/agent/data/judah/users/1615290892"
+    assert res.json()["choices"][0]["message"]["content"] == "Короткий ответ. Дополнение"
+    mirror_mock.assert_not_awaited()

@@ -3,19 +3,13 @@ services:
     build: .
     container_name: alice-judah-app-1
     environment:
-      - HOST=${HOST:-0.0.0.0}
-      - PORT=${PORT:-8000}
-      - VOICE_API_TOKEN=${VOICE_API_TOKEN}
+      - TENANTS_JSON=${TENANTS_JSON}
       - AGY_EXEC_MODE=${AGY_EXEC_MODE:-ssh}
       - HOST_SSH_TARGET=${HOST_SSH_TARGET:-agent@host.docker.internal}
       - HOST_SSH_KEY=${HOST_SSH_KEY:-/app/keys/id_ed25519}
       - AGY_PATH=${AGY_PATH:-/home/agent/.local/bin/agy}
-      - WORKSPACE_DIR=${WORKSPACE_DIR:-/home/agent/ai/engram}
-      - VOICE_CONVERSATION_ID=${VOICE_CONVERSATION_ID:-}
       - AGY_TIMEOUT_SECONDS=${AGY_TIMEOUT_SECONDS:-180}
-      - TG_MIRROR_ENABLED=${TG_MIRROR_ENABLED:-false}
       - TG_BOT_TOKEN=${TG_BOT_TOKEN:-}
-      - TG_CHAT_ID=${TG_CHAT_ID:-}
     volumes:
       - ${HOST_SSH_KEY_DIR:-/home/alex/.ssh}:/app/keys:ro
     extra_hosts:

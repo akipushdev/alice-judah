@@ -1,8 +1,10 @@
-"""alice-judah FastAPI OpenAI-compatible voice bridge for Yandex Station."""
+"""alice-judah FastAPI OpenAI-compatible multi-tenant voice bridge for Yandex Station."""
 
 from __future__ import annotations
 
 import asyncio
+from collections import defaultdict
+import json
 import logging
 import os
 import re
@@ -15,41 +17,45 @@ import httpx
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 load_dotenv()
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("alice-judah")
 
-VOICE_API_TOKEN = os.getenv("VOICE_API_TOKEN", "").strip()
 AGY_EXEC_MODE = os.getenv("AGY_EXEC_MODE", "ssh").strip().lower()
-HOST_SSH_TARGET = os.getenv("HOST_SSH_TARGET", "alex@172.17.0.1").strip()
-HOST_SSH_KEY = os.getenv("HOST_SSH_KEY", "/app/keys/vps_host_key").strip()
-AGY_PATH = os.getenv("AGY_PATH", "/home/alex/.local/bin/agy").strip()
-WORKSPACE_DIR = os.getenv("WORKSPACE_DIR", "/home/alex/ai/engram").strip()
-VOICE_CONVERSATION_ID = os.getenv("VOICE_CONVERSATION_ID", "").strip()
+HOST_SSH_TARGET = os.getenv("HOST_SSH_TARGET", "agent@host.docker.internal").strip()
+HOST_SSH_KEY = os.getenv("HOST_SSH_KEY", "/app/keys/id_ed25519").strip()
+AGY_PATH = os.getenv("AGY_PATH", "/home/agent/.local/bin/agy").strip()
 AGY_TIMEOUT_SECONDS = int(os.getenv("AGY_TIMEOUT_SECONDS", "180"))
-
-TG_MIRROR_ENABLED = os.getenv("TG_MIRROR_ENABLED", "true").strip().lower() in ("1", "true", "yes")
 TG_BOT_TOKEN = os.getenv("TG_BOT_TOKEN", "").strip()
-TG_CHAT_ID = os.getenv("TG_CHAT_ID", "").strip()
 
 MODEL_ID = "judah-alice"
 
-VOICE_SYSTEM_PROMPT = """[SOURCE: YANDEX_ALICE_SPEAKER | MODE: VOICE_TTS]
-Ты отвечаешь Александру через умную колонку Яндекс Станция (Алиса).
+DEFAULT_VOICE_SYSTEM_PROMPT = """[SOURCE: YANDEX_ALICE_SPEAKER | MODE: VOICE_TTS]
+Ты отвечаешь через умную колонку Яндекс Станция (Алиса).
 Твой текстовый ответ сразу будет озвучен вслух синтезом речи Алисы.
 
 Правила ответа:
-1. Отвечай коротко и по делу (1 - 3 предложения, максимум ~300 - 400 символов), живым разговорным языком от мужского лица (персона Джуда).
-2. СТРОГО ЗАПРЕЩЕНО в ответе: Markdown (звёздочки, решётки, бэктики), таблицы, списки с буллитами, URL, пути к файлам (file://...), длинные скобки и технические коды. Пиши числа и время так, чтобы их удобно было читать вслух.
-3. Если Александр просит что-то запомнить, записать в поток (05_flow/), обновить контекст, поставить задачу или занести событие - выполняй это в engram и синхронизируй с Git (git pull --rebase, commit, push) точно так же, как при работе с Mac или из Telegram, а вслух коротко подтверди результат.
-4. Не переспрашивай лишнего, если действие однозначно."""
+1. Ответ для озвучки должен быть коротким (строго не более 450 символов), живым разговорным языком.
+2. СТРОГО ЗАПРЕЩЕНО в тексте для озвучки: Markdown (звёздочки, решётки, бэктики), таблицы, списки с буллитами, URL, пути к файлам (file://...) и технические коды. Пиши числа и время словами или так, чтобы удобно читалось вслух.
+3. Если тебя просят что-то запомнить, записать в поток, обновить контекст, поставить задачу или занести событие - выполняй это в своём рабочем репозитории и синхронизируй с Git (git pull --rebase, commit, push), а вслух коротко подтверди результат.
+4. Если пользователь явно просит отправить подробный ответ в Telegram, напиши короткое подтверждение для колонки (до 450 символов), затем на новой строке разделитель ---TG--- и после него полный ответ для Telegram."""
 
-app = FastAPI(title="alice-judah", version="0.1.0")
+app = FastAPI(title="alice-judah", version="0.2.0")
 security = HTTPBearer(auto_error=False)
-agy_lock = asyncio.Lock()
+tenant_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+
+class TenantConfig(BaseModel):
+    tenant_id: str
+    name: str
+    token: str
+    workspace_dir: str
+    conversation_id: str = ""
+    tg_chat_id: str = ""
+    system_prompt: str = ""
 
 
 class ChatMessage(BaseModel):
@@ -59,21 +65,42 @@ class ChatMessage(BaseModel):
 
 class ChatCompletionRequest(BaseModel):
     model: str = MODEL_ID
-    messages: list[ChatMessage]
+    messages: list[ChatMessage] = Field(default_factory=list)
     stream: bool = False
 
 
-def verify_token(credentials: HTTPAuthorizationCredentials | None = Depends(security)) -> None:
-    if not VOICE_API_TOKEN:
+def load_tenants(raw_json: str | None = None) -> dict[str, TenantConfig]:
+    """Parse TENANTS_JSON into a {token: TenantConfig} lookup table."""
+    raw = (raw_json if raw_json is not None else os.getenv("TENANTS_JSON", "")).strip()
+    if not raw:
+        return {}
+    items = json.loads(raw)
+    if not isinstance(items, list):
+        raise ValueError("TENANTS_JSON must be a JSON array")
+    by_token: dict[str, TenantConfig] = {}
+    for item in items:
+        cfg = TenantConfig(**item)
+        if not cfg.token or not cfg.tenant_id or not cfg.workspace_dir:
+            raise ValueError("Each tenant requires tenant_id, token, and workspace_dir")
+        by_token[cfg.token] = cfg
+    return by_token
+
+
+TENANTS_BY_TOKEN: dict[str, TenantConfig] = load_tenants()
+
+
+def verify_tenant(credentials: HTTPAuthorizationCredentials | None = Depends(security)) -> TenantConfig:
+    if not TENANTS_BY_TOKEN:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="VOICE_API_TOKEN is not configured",
+            detail="TENANTS_JSON is not configured",
         )
-    if credentials is None or credentials.credentials != VOICE_API_TOKEN:
+    if credentials is None or credentials.credentials not in TENANTS_BY_TOKEN:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or missing Bearer token",
         )
+    return TENANTS_BY_TOKEN[credentials.credentials]
 
 
 def extract_user_text(messages: list[ChatMessage]) -> str:
@@ -97,8 +124,19 @@ def clean_for_tts(text: str) -> str:
     return cleaned
 
 
-def build_agy_command(prompt: str) -> tuple[list[str], str | None]:
-    """Build subprocess argv and optional cwd depending on AGY_EXEC_MODE."""
+def split_voice_and_tg(raw_reply: str, has_tg: bool) -> tuple[str, str]:
+    """Split optional ---TG--- section. If tenant has no tg_chat_id, keep everything for speaker."""
+    if "---TG---" not in raw_reply:
+        return clean_for_tts(raw_reply), raw_reply.strip()
+    voice_part, _, tg_part = raw_reply.partition("---TG---")
+    if not has_tg:
+        combined = f"{voice_part.strip()} {tg_part.strip()}".strip()
+        return clean_for_tts(combined), ""
+    return clean_for_tts(voice_part), tg_part.strip() or voice_part.strip()
+
+
+def build_agy_command(tenant: TenantConfig, prompt: str) -> tuple[list[str], str | None]:
+    """Build subprocess argv and optional cwd for the tenant's workspace."""
     agy_args = [
         AGY_PATH,
         "--dangerously-skip-permissions",
@@ -107,13 +145,13 @@ def build_agy_command(prompt: str) -> tuple[list[str], str | None]:
         "-p",
         prompt,
     ]
-    if VOICE_CONVERSATION_ID:
-        agy_args.extend(["--conversation", VOICE_CONVERSATION_ID])
+    if tenant.conversation_id:
+        agy_args.extend(["--conversation", tenant.conversation_id])
 
     if AGY_EXEC_MODE == "local":
-        return agy_args, WORKSPACE_DIR
+        return agy_args, tenant.workspace_dir
 
-    remote_cmd = f"cd {shlex.quote(WORKSPACE_DIR)} && " + " ".join(shlex.quote(a) for a in agy_args)
+    remote_cmd = f"cd {shlex.quote(tenant.workspace_dir)} && " + " ".join(shlex.quote(a) for a in agy_args)
     ssh_cmd = [
         "ssh",
         "-o", "BatchMode=yes",
@@ -126,11 +164,12 @@ def build_agy_command(prompt: str) -> tuple[list[str], str | None]:
     return ssh_cmd, None
 
 
-async def invoke_agy(user_text: str) -> str:
-    full_prompt = f"{VOICE_SYSTEM_PROMPT}\n\nЗапрос с колонки:\n{user_text}"
-    cmd, cwd = build_agy_command(full_prompt)
+async def invoke_agy(tenant: TenantConfig, user_text: str) -> str:
+    sys_prompt = tenant.system_prompt.strip() or DEFAULT_VOICE_SYSTEM_PROMPT
+    full_prompt = f"{sys_prompt}\n\nЗапрос с колонки ({tenant.name}):\n{user_text}"
+    cmd, cwd = build_agy_command(tenant, full_prompt)
 
-    async with agy_lock:
+    async with tenant_locks[tenant.tenant_id]:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=cwd,
@@ -142,35 +181,35 @@ async def invoke_agy(user_text: str) -> str:
         except asyncio.TimeoutError:
             proc.kill()
             await proc.wait()
-            logger.error("agy timed out after %ss", AGY_TIMEOUT_SECONDS)
-            return "Не уложился во время ожидания, проверь статус в Telegram."
+            logger.error("agy timed out after %ss (tenant=%s)", AGY_TIMEOUT_SECONDS, tenant.tenant_id)
+            return "Не уложился во время ожидания."
 
     output = stdout.decode("utf-8", errors="replace").strip()
     err = stderr.decode("utf-8", errors="replace").strip()
     if proc.returncode != 0 and not output:
-        logger.error("agy failed (rc=%s): %s", proc.returncode, err[:500])
-        return "Произошла ошибка при обращении к Джуде."
+        logger.error("agy failed (tenant=%s rc=%s): %s", tenant.tenant_id, proc.returncode, err[:500])
+        return "Произошла ошибка при обработке запроса."
     return output or "Готово."
 
 
-async def send_telegram_mirror(user_text: str, raw_reply: str) -> None:
-    if not (TG_MIRROR_ENABLED and TG_BOT_TOKEN and TG_CHAT_ID):
+async def send_telegram_mirror(tenant: TenantConfig, user_text: str, tg_text: str) -> None:
+    if not (TG_BOT_TOKEN and tenant.tg_chat_id and tg_text):
         return
-    msg = f"🎙 [Алиса -> Джуда]\nЗапрос: {user_text}\n\nОтвет: {raw_reply}"
+    msg = f"🎙 [Алиса -> Джуда | {tenant.name}]\nЗапрос: {user_text}\n\nОтвет: {tg_text}"
     url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
-            await client.post(url, json={"chat_id": TG_CHAT_ID, "text": msg[:4000]})
+            await client.post(url, json={"chat_id": tenant.tg_chat_id, "text": msg[:4000]})
     except Exception as exc:
-        logger.warning("Telegram mirror failed: %s", exc)
+        logger.warning("Telegram mirror failed (tenant=%s): %s", tenant.tenant_id, exc)
 
 
 @app.get("/health")
-async def health() -> dict[str, str]:
-    return {"status": "ok", "mode": AGY_EXEC_MODE}
+async def health() -> dict[str, Any]:
+    return {"status": "ok", "mode": AGY_EXEC_MODE, "tenants": len(TENANTS_BY_TOKEN)}
 
 
-@app.get("/v1/models", dependencies=[Depends(verify_token)])
+@app.get("/v1/models", dependencies=[Depends(verify_tenant)])
 async def list_models() -> dict[str, Any]:
     return {
         "object": "list",
@@ -178,16 +217,21 @@ async def list_models() -> dict[str, Any]:
     }
 
 
-@app.post("/v1/chat/completions", dependencies=[Depends(verify_token)])
-async def chat_completions(req: ChatCompletionRequest) -> dict[str, Any]:
+@app.post("/v1/chat/completions")
+async def chat_completions(
+    req: ChatCompletionRequest,
+    tenant: TenantConfig = Depends(verify_tenant),
+) -> dict[str, Any]:
     user_text = extract_user_text(req.messages)
     if not user_text:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No user message found")
 
-    logger.info("Voice request: %s", user_text[:120])
-    raw_reply = await invoke_agy(user_text)
-    tts_reply = clean_for_tts(raw_reply)
-    asyncio.create_task(send_telegram_mirror(user_text, raw_reply))
+    logger.info("Voice request (tenant=%s): %s", tenant.tenant_id, user_text[:120])
+    raw_reply = await invoke_agy(tenant, user_text)
+    has_tg = bool(TG_BOT_TOKEN and tenant.tg_chat_id)
+    tts_reply, tg_text = split_voice_and_tg(raw_reply, has_tg=has_tg)
+    if has_tg:
+        asyncio.create_task(send_telegram_mirror(tenant, user_text, tg_text))
 
     return {
         "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
