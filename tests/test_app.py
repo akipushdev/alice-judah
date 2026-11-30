@@ -131,12 +131,11 @@ def test_null_telegram_text_skips_telegram_even_when_configured():
     mirror_mock.assert_not_awaited()
 
 
-def test_dialogue_history_passed_to_agy():
+def test_only_latest_user_message_passed_to_agy():
     captured = {}
 
-    async def fake_invoke(tenant, user_text, history_lines=None):
+    async def fake_invoke(tenant, user_text):
         captured["user_text"] = user_text
-        captured["history"] = history_lines
         return "Сократил до двух пунктов."
 
     with (
@@ -158,10 +157,6 @@ def test_dialogue_history_passed_to_agy():
         )
     assert res.status_code == 200
     assert captured["user_text"] == "А теперь назови главную"
-    assert captured["history"] == [
-        "Пользователь: Что у меня на сегодня?",
-        "Ассистент: У тебя три задачи.",
-    ]
 
 
 def test_prompt_loader_versions():

@@ -323,17 +323,9 @@ async def _run_agy_subprocess(cmd: list[str], cwd: str | None, tenant_id: str) -
     return proc.returncode or 0, output, err, False
 
 
-async def invoke_agy(tenant: TenantConfig, user_text: str, history_lines: list[str] | None = None) -> str:
+async def invoke_agy(tenant: TenantConfig, user_text: str) -> str:
     sys_prompt = tenant.system_prompt.strip() or DEFAULT_VOICE_SYSTEM_PROMPT
-    if history_lines:
-        history_block = "\n".join(history_lines)
-        full_prompt = (
-            f"{sys_prompt}\n\n"
-            f"Недавняя история диалога с колонки ({tenant.name}, для контекста):\n{history_block}\n\n"
-            f"Текущий запрос с колонки (отвечай именно на него):\n{user_text}"
-        )
-    else:
-        full_prompt = f"{sys_prompt}\n\nЗапрос с колонки ({tenant.name}):\n{user_text}"
+    full_prompt = f"{sys_prompt}\n\nЗапрос с колонки ({tenant.name}):\n{user_text}"
 
     async with tenant_locks[tenant.tenant_id]:
         conv_id = get_effective_conversation_id(tenant) or ""
@@ -429,8 +421,8 @@ async def chat_completions(
     if not user_text:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No user message found")
 
-    logger.info("Voice request (tenant=%s, history=%d): %s", tenant.tenant_id, len(history_lines), user_text[:120])
-    raw_reply = await invoke_agy(tenant, user_text, history_lines=history_lines)
+    logger.info("Voice request (tenant=%s, ignored_history=%d): %s", tenant.tenant_id, len(history_lines), user_text[:120])
+    raw_reply = await invoke_agy(tenant, user_text)
     has_tg = bool(TG_BOT_TOKEN and tenant.tg_chat_id)
     tts_reply, tg_text = parse_agent_response(raw_reply, has_tg=has_tg)
     if has_tg and tg_text:
