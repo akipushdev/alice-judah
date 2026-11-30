@@ -337,14 +337,25 @@ async def invoke_agy(tenant: TenantConfig, user_text: str, history_lines: list[s
 
     async with tenant_locks[tenant.tenant_id]:
         conv_id = get_effective_conversation_id(tenant) or ""
+        session_state = f"existing:{conv_id}" if conv_id else "new"
+        logger.info(
+            "agy start (tenant=%s [%s], workspace=%s, mode=%s, prompt=%s, session=%s)",
+            tenant.tenant_id,
+            tenant.name,
+            tenant.workspace_dir,
+            AGY_EXEC_MODE,
+            VOICE_SYSTEM_PROMPT_VERSION if not tenant.system_prompt.strip() else "custom",
+            session_state,
+        )
         cmd, cwd = build_agy_command(tenant, full_prompt, conversation_id=conv_id)
         rc, output, err, timed_out = await _run_agy_subprocess(cmd, cwd, tenant.tenant_id)
         if timed_out:
             return "Не уложился во время ожидания."
 
         if conv_id and _is_conversation_not_found(output, err):
-            logger.warning("Conversation %s not found for tenant=%s; resetting and retrying", conv_id, tenant.tenant_id)
+            logger.warning("Session not found (tenant=%s, conv=%s); creating new session", tenant.tenant_id, conv_id)
             clear_tenant_conversation_id(tenant.tenant_id)
+            conv_id = ""
             cmd, cwd = build_agy_command(tenant, full_prompt, conversation_id="")
             rc, output, err, timed_out = await _run_agy_subprocess(cmd, cwd, tenant.tenant_id)
             if timed_out:
@@ -361,8 +372,9 @@ async def invoke_agy(tenant: TenantConfig, user_text: str, history_lines: list[s
 
     if isinstance(envelope, dict) and envelope.get("status") == "SUCCESS":
         new_conv_id = str(envelope.get("conversation_id") or "").strip()
-        if new_conv_id and not tenant.conversation_id:
+        if new_conv_id and not tenant.conversation_id and new_conv_id != conv_id:
             save_tenant_conversation_id(tenant.tenant_id, new_conv_id)
+            logger.info("New session saved (tenant=%s, conv=%s)", tenant.tenant_id, new_conv_id)
         dur = envelope.get("duration_seconds")
         logger.info(
             "agy completed (tenant=%s, conv=%s, duration=%s)",
@@ -382,6 +394,7 @@ async def send_telegram_mirror(tenant: TenantConfig, user_text: str, tg_text: st
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             await client.post(url, json={"chat_id": tenant.tg_chat_id, "text": msg[:4000]})
+        logger.info("Telegram sent (tenant=%s, chat_id=%s)", tenant.tenant_id, tenant.tg_chat_id)
     except Exception as exc:
         safe_err = str(exc).replace(TG_BOT_TOKEN, "***") if TG_BOT_TOKEN else str(exc)
         logger.warning("Telegram mirror failed (tenant=%s): %s", tenant.tenant_id, safe_err)
