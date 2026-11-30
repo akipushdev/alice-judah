@@ -425,7 +425,9 @@ async def chat_completions(
     raw_reply = await invoke_agy(tenant, user_text)
     has_tg = bool(TG_BOT_TOKEN and tenant.tg_chat_id)
     tts_reply, tg_text = parse_agent_response(raw_reply, has_tg=has_tg)
+    logger.info("Voice response (tenant=%s): %s", tenant.tenant_id, tts_reply[:500])
     if has_tg and tg_text:
+        logger.info("Telegram response (tenant=%s): %s", tenant.tenant_id, tg_text[:500])
         asyncio.create_task(send_telegram_mirror(tenant, user_text, tg_text))
 
     return {
