@@ -201,3 +201,55 @@ def test_build_agy_command_json_schema():
 
         cmd_plain, _ = main_mod.build_agy_command(tenant, "Привет", use_json_schema=False)
         assert "--json-schema" not in cmd_plain
+
+
+def test_session_persistence_and_auto_recovery(tmp_path):
+    import asyncio
+    import json
+
+    sessions_path = tmp_path / "sessions.json"
+    tenant = main_mod.TENANTS_BY_TOKEN["token-alex"]
+    seen_cmds = []
+    responses = [
+        (0, json.dumps({"conversation_id": "conv-1", "status": "SUCCESS", "structured_output": {"voice_text": "Один"}}), "", False),
+        (0, json.dumps({"conversation_id": "conv-1", "status": "SUCCESS", "structured_output": {"voice_text": "Два"}}), "", False),
+        (1, json.dumps({"conversation_id": "conv-1", "status": "ERROR", "error": 'conversation "conv-1" not found'}), "", False),
+        (0, json.dumps({"conversation_id": "conv-2", "status": "SUCCESS", "structured_output": {"voice_text": "Три"}}), "", False),
+    ]
+
+    async def fake_run(cmd, cwd, tenant_id):
+        seen_cmds.append(cmd)
+        return responses.pop(0)
+
+    with (
+        patch.object(main_mod, "SESSIONS_FILE", sessions_path),
+        patch.object(main_mod, "AGY_EXEC_MODE", "local"),
+        patch.object(main_mod, "_run_agy_subprocess", side_effect=fake_run),
+    ):
+        # 1st call: no --conversation, saves conv-1
+        asyncio.run(main_mod.invoke_agy(tenant, "Первый"))
+        assert "--conversation" not in seen_cmds[0]
+        assert json.loads(sessions_path.read_text())["78694706"] == "conv-1"
+
+        # 2nd call: uses --conversation conv-1
+        asyncio.run(main_mod.invoke_agy(tenant, "Второй"))
+        assert "--conversation" in seen_cmds[1]
+        assert "conv-1" in seen_cmds[1]
+
+        # 3rd call: conv-1 not found -> clears, retries without --conversation, saves conv-2
+        asyncio.run(main_mod.invoke_agy(tenant, "Третий"))
+        assert "--conversation" in seen_cmds[2]
+        assert "--conversation" not in seen_cmds[3]
+        assert json.loads(sessions_path.read_text())["78694706"] == "conv-2"
+
+
+def test_session_reset_endpoint(tmp_path):
+    import json
+
+    sessions_path = tmp_path / "sessions.json"
+    sessions_path.write_text(json.dumps({"78694706": "conv-old"}), encoding="utf-8")
+    with patch.object(main_mod, "SESSIONS_FILE", sessions_path):
+        res = client.post("/v1/sessions/reset", headers={"Authorization": "Bearer token-alex"})
+        assert res.status_code == 200
+        assert res.json()["status"] == "ok"
+        assert "78694706" not in json.loads(sessions_path.read_text())

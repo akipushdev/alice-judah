@@ -12,8 +12,10 @@ services:
       - VOICE_SYSTEM_PROMPT_VERSION=${VOICE_SYSTEM_PROMPT_VERSION:-v2}
       - VOICE_MAX_CHARS=${VOICE_MAX_CHARS:-450}
       - TG_BOT_TOKEN=${TG_BOT_TOKEN:-}
+      - SESSIONS_FILE=/app/data/sessions.json
     volumes:
       - ${HOST_SSH_KEY_DIR:-/home/alex/.ssh}:/app/keys:ro
+      - ${ALICE_DATA_DIR:-/home/agent/data/alice-judah}:/app/data
     extra_hosts:
       - "host.docker.internal:host-gateway"
     networks:

@@ -7,6 +7,7 @@ from collections import defaultdict
 import json
 import logging
 import os
+from pathlib import Path
 import re
 import shlex
 import time
@@ -36,6 +37,7 @@ AGY_TIMEOUT_SECONDS = int(os.getenv("AGY_TIMEOUT_SECONDS", "180"))
 VOICE_SYSTEM_PROMPT_VERSION = os.getenv("VOICE_SYSTEM_PROMPT_VERSION", "v2").strip()
 VOICE_MAX_CHARS = int(os.getenv("VOICE_MAX_CHARS", "450"))
 TG_BOT_TOKEN = os.getenv("TG_BOT_TOKEN", "").strip()
+SESSIONS_FILE = Path(os.getenv("SESSIONS_FILE", "/app/data/sessions.json"))
 
 MODEL_ID = "judah-alice"
 
@@ -202,10 +204,68 @@ def parse_agent_response(raw_reply: str, has_tg: bool) -> tuple[str, str]:
         return voice_clean, ""
 
 
+def _load_sessions() -> dict[str, str]:
+    try:
+        if not SESSIONS_FILE.exists():
+            return {}
+        data = json.loads(SESSIONS_FILE.read_text(encoding="utf-8"))
+        return {str(k): str(v) for k, v in data.items() if k and v} if isinstance(data, dict) else {}
+    except Exception as exc:
+        logger.warning("Failed to read sessions file %s: %s", SESSIONS_FILE, exc)
+        return {}
+
+
+def _save_sessions(sessions: dict[str, str]) -> None:
+    try:
+        SESSIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = SESSIONS_FILE.with_suffix(".tmp")
+        tmp_path.write_text(json.dumps(sessions, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path.replace(SESSIONS_FILE)
+    except Exception as exc:
+        logger.warning("Failed to write sessions file %s: %s", SESSIONS_FILE, exc)
+
+
+def get_effective_conversation_id(tenant: TenantConfig) -> str | None:
+    if tenant.conversation_id:
+        return tenant.conversation_id
+    return _load_sessions().get(tenant.tenant_id)
+
+
+def save_tenant_conversation_id(tenant_id: str, conversation_id: str) -> None:
+    if not conversation_id:
+        return
+    sessions = _load_sessions()
+    if sessions.get(tenant_id) != conversation_id:
+        sessions[tenant_id] = conversation_id
+        _save_sessions(sessions)
+
+
+def clear_tenant_conversation_id(tenant_id: str) -> None:
+    sessions = _load_sessions()
+    if tenant_id in sessions:
+        sessions.pop(tenant_id, None)
+        _save_sessions(sessions)
+
+
+def _is_conversation_not_found(output: str, stderr_text: str) -> bool:
+    combined = f"{output}\n{stderr_text}".lower()
+    if "not found" in combined and "conversation" in combined:
+        return True
+    try:
+        envelope = json.loads(output.strip())
+    except Exception:
+        return False
+    if isinstance(envelope, dict) and envelope.get("status") == "ERROR":
+        err_msg = str(envelope.get("error", "")).lower()
+        return "conversation" in err_msg and "not found" in err_msg
+    return False
+
+
 def build_agy_command(
     tenant: TenantConfig,
     prompt: str,
     use_json_schema: bool | None = None,
+    conversation_id: str | None = None,
 ) -> tuple[list[str], str | None]:
     """Build subprocess argv and optional cwd for the tenant's workspace."""
     if use_json_schema is None:
@@ -223,8 +283,10 @@ def build_agy_command(
     if use_json_schema:
         agy_args.extend(["--output-format", "json", "--json-schema", VOICE_RESPONSE_JSON_SCHEMA])
     agy_args.extend(["-p", prompt])
-    if tenant.conversation_id:
-        agy_args.extend(["--conversation", tenant.conversation_id])
+
+    effective_conv_id = tenant.conversation_id if conversation_id is None else conversation_id
+    if effective_conv_id:
+        agy_args.extend(["--conversation", effective_conv_id])
 
     if AGY_EXEC_MODE == "local":
         return agy_args, tenant.workspace_dir
@@ -242,6 +304,25 @@ def build_agy_command(
     return ssh_cmd, None
 
 
+async def _run_agy_subprocess(cmd: list[str], cwd: str | None, tenant_id: str) -> tuple[int, str, str, bool]:
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        cwd=cwd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=AGY_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        logger.error("agy timed out after %ss (tenant=%s)", AGY_TIMEOUT_SECONDS, tenant_id)
+        return -1, "", "", True
+    output = stdout.decode("utf-8", errors="replace").strip()
+    err = stderr.decode("utf-8", errors="replace").strip()
+    return proc.returncode or 0, output, err, False
+
+
 async def invoke_agy(tenant: TenantConfig, user_text: str, history_lines: list[str] | None = None) -> str:
     sys_prompt = tenant.system_prompt.strip() or DEFAULT_VOICE_SYSTEM_PROMPT
     if history_lines:
@@ -253,28 +334,43 @@ async def invoke_agy(tenant: TenantConfig, user_text: str, history_lines: list[s
         )
     else:
         full_prompt = f"{sys_prompt}\n\nЗапрос с колонки ({tenant.name}):\n{user_text}"
-    cmd, cwd = build_agy_command(tenant, full_prompt)
 
     async with tenant_locks[tenant.tenant_id]:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            cwd=cwd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=AGY_TIMEOUT_SECONDS)
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
-            logger.error("agy timed out after %ss (tenant=%s)", AGY_TIMEOUT_SECONDS, tenant.tenant_id)
+        conv_id = get_effective_conversation_id(tenant) or ""
+        cmd, cwd = build_agy_command(tenant, full_prompt, conversation_id=conv_id)
+        rc, output, err, timed_out = await _run_agy_subprocess(cmd, cwd, tenant.tenant_id)
+        if timed_out:
             return "Не уложился во время ожидания."
 
-    output = stdout.decode("utf-8", errors="replace").strip()
-    err = stderr.decode("utf-8", errors="replace").strip()
-    if proc.returncode != 0 and not output:
-        logger.error("agy failed (tenant=%s rc=%s): %s", tenant.tenant_id, proc.returncode, err[:500])
+        if conv_id and _is_conversation_not_found(output, err):
+            logger.warning("Conversation %s not found for tenant=%s; resetting and retrying", conv_id, tenant.tenant_id)
+            clear_tenant_conversation_id(tenant.tenant_id)
+            cmd, cwd = build_agy_command(tenant, full_prompt, conversation_id="")
+            rc, output, err, timed_out = await _run_agy_subprocess(cmd, cwd, tenant.tenant_id)
+            if timed_out:
+                return "Не уложился во время ожидания."
+
+    if rc != 0 and not output:
+        logger.error("agy failed (tenant=%s rc=%s): %s", tenant.tenant_id, rc, err[:500])
         return "Произошла ошибка при обработке запроса."
+
+    try:
+        envelope = json.loads(output)
+    except Exception:
+        envelope = None
+
+    if isinstance(envelope, dict) and envelope.get("status") == "SUCCESS":
+        new_conv_id = str(envelope.get("conversation_id") or "").strip()
+        if new_conv_id and not tenant.conversation_id:
+            save_tenant_conversation_id(tenant.tenant_id, new_conv_id)
+        dur = envelope.get("duration_seconds")
+        logger.info(
+            "agy completed (tenant=%s, conv=%s, duration=%s)",
+            tenant.tenant_id,
+            new_conv_id or "-",
+            f"{dur:.2f}s" if isinstance(dur, (int, float)) else "-",
+        )
+
     return output or "Готово."
 
 
@@ -302,6 +398,13 @@ async def list_models() -> dict[str, Any]:
         "object": "list",
         "data": [{"id": MODEL_ID, "object": "model", "created": 1732900000, "owned_by": "alice-judah"}],
     }
+
+
+@app.post("/v1/sessions/reset")
+async def reset_session(tenant: TenantConfig = Depends(verify_tenant)) -> dict[str, Any]:
+    clear_tenant_conversation_id(tenant.tenant_id)
+    logger.info("Session reset (tenant=%s)", tenant.tenant_id)
+    return {"status": "ok", "tenant_id": tenant.tenant_id}
 
 
 @app.post("/v1/chat/completions")
