@@ -103,16 +103,39 @@ def verify_tenant(credentials: HTTPAuthorizationCredentials | None = Depends(sec
     return TENANTS_BY_TOKEN[credentials.credentials]
 
 
-def extract_user_text(messages: list[ChatMessage]) -> str:
-    """Extract the latest user message text (supporting string or OpenAI content parts)."""
-    for msg in reversed(messages):
-        if msg.role == "user":
-            if isinstance(msg.content, str):
-                return msg.content.strip()
-            if isinstance(msg.content, list):
-                parts = [p.get("text", "") for p in msg.content if isinstance(p, dict) and p.get("type") == "text"]
-                return " ".join(parts).strip()
+def _message_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = [p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"]
+        return " ".join(parts).strip()
     return ""
+
+
+def extract_dialogue(messages: list[ChatMessage]) -> tuple[str, list[str]]:
+    """Return (latest_user_text, prior_history_lines) from OpenAI messages array."""
+    last_user_idx = -1
+    last_user_text = ""
+    for idx in range(len(messages) - 1, -1, -1):
+        if messages[idx].role == "user":
+            text = _message_text(messages[idx].content)
+            if text:
+                last_user_idx = idx
+                last_user_text = text
+                break
+    if last_user_idx < 0:
+        return "", []
+
+    history_lines: list[str] = []
+    for msg in messages[:last_user_idx]:
+        if msg.role not in ("user", "assistant"):
+            continue
+        text = _message_text(msg.content)
+        if not text:
+            continue
+        label = "Пользователь" if msg.role == "user" else "Ассистент"
+        history_lines.append(f"{label}: {text}")
+    return last_user_text, history_lines
 
 
 def clean_for_tts(text: str) -> str:
@@ -164,9 +187,17 @@ def build_agy_command(tenant: TenantConfig, prompt: str) -> tuple[list[str], str
     return ssh_cmd, None
 
 
-async def invoke_agy(tenant: TenantConfig, user_text: str) -> str:
+async def invoke_agy(tenant: TenantConfig, user_text: str, history_lines: list[str] | None = None) -> str:
     sys_prompt = tenant.system_prompt.strip() or DEFAULT_VOICE_SYSTEM_PROMPT
-    full_prompt = f"{sys_prompt}\n\nЗапрос с колонки ({tenant.name}):\n{user_text}"
+    if history_lines:
+        history_block = "\n".join(history_lines)
+        full_prompt = (
+            f"{sys_prompt}\n\n"
+            f"Недавняя история диалога с колонки ({tenant.name}, для контекста):\n{history_block}\n\n"
+            f"Текущий запрос с колонки (отвечай именно на него):\n{user_text}"
+        )
+    else:
+        full_prompt = f"{sys_prompt}\n\nЗапрос с колонки ({tenant.name}):\n{user_text}"
     cmd, cwd = build_agy_command(tenant, full_prompt)
 
     async with tenant_locks[tenant.tenant_id]:
@@ -222,12 +253,12 @@ async def chat_completions(
     req: ChatCompletionRequest,
     tenant: TenantConfig = Depends(verify_tenant),
 ) -> dict[str, Any]:
-    user_text = extract_user_text(req.messages)
+    user_text, history_lines = extract_dialogue(req.messages)
     if not user_text:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No user message found")
 
-    logger.info("Voice request (tenant=%s): %s", tenant.tenant_id, user_text[:120])
-    raw_reply = await invoke_agy(tenant, user_text)
+    logger.info("Voice request (tenant=%s, history=%d): %s", tenant.tenant_id, len(history_lines), user_text[:120])
+    raw_reply = await invoke_agy(tenant, user_text, history_lines=history_lines)
     has_tg = bool(TG_BOT_TOKEN and tenant.tg_chat_id)
     tts_reply, tg_text = split_voice_and_tg(raw_reply, has_tg=has_tg)
     if has_tg:

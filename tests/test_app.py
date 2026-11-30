@@ -55,7 +55,7 @@ def test_routing_by_token_and_tg_split():
     main_mod.TG_BOT_TOKEN = "bot-secret"
     captured = {}
 
-    async def fake_invoke(tenant, user_text):
+    async def fake_invoke(tenant, user_text, history_lines=None):
         captured["tenant_id"] = tenant.tenant_id
         captured["workspace"] = tenant.workspace_dir
         return "Отправил в Telegram.---TG---**Полный** отчёт"
@@ -81,7 +81,7 @@ def test_tenant_without_tg_chat_id_skips_telegram():
     main_mod.TG_BOT_TOKEN = "bot-secret"
     captured = {}
 
-    async def fake_invoke(tenant, user_text):
+    async def fake_invoke(tenant, user_text, history_lines=None):
         captured["tenant_id"] = tenant.tenant_id
         captured["workspace"] = tenant.workspace_dir
         return "Короткий ответ.---TG---Дополнение"
@@ -101,3 +101,36 @@ def test_tenant_without_tg_chat_id_skips_telegram():
     assert captured["workspace"] == "/home/agent/data/judah/users/1615290892"
     assert res.json()["choices"][0]["message"]["content"] == "Короткий ответ. Дополнение"
     mirror_mock.assert_not_awaited()
+
+
+def test_dialogue_history_passed_to_agy():
+    captured = {}
+
+    async def fake_invoke(tenant, user_text, history_lines=None):
+        captured["user_text"] = user_text
+        captured["history"] = history_lines
+        return "Сократил до двух пунктов."
+
+    with (
+        patch.object(main_mod, "invoke_agy", side_effect=fake_invoke),
+        patch.object(main_mod, "send_telegram_mirror", new=AsyncMock()),
+    ):
+        res = client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": "Bearer token-alex"},
+            json={
+                "model": "judah-alice",
+                "messages": [
+                    {"role": "system", "content": "ignored"},
+                    {"role": "user", "content": "Что у меня на сегодня?"},
+                    {"role": "assistant", "content": "У тебя три задачи."},
+                    {"role": "user", "content": "А теперь назови главную"},
+                ],
+            },
+        )
+    assert res.status_code == 200
+    assert captured["user_text"] == "А теперь назови главную"
+    assert captured["history"] == [
+        "Пользователь: Что у меня на сегодня?",
+        "Ассистент: У тебя три задачи.",
+    ]
