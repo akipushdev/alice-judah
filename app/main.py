@@ -24,6 +24,8 @@ from app.prompt_loader import load_prompt
 load_dotenv()
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("alice-judah")
 
 AGY_EXEC_MODE = os.getenv("AGY_EXEC_MODE", "ssh").strip().lower()
@@ -285,7 +287,8 @@ async def send_telegram_mirror(tenant: TenantConfig, user_text: str, tg_text: st
         async with httpx.AsyncClient(timeout=10.0) as client:
             await client.post(url, json={"chat_id": tenant.tg_chat_id, "text": msg[:4000]})
     except Exception as exc:
-        logger.warning("Telegram mirror failed (tenant=%s): %s", tenant.tenant_id, exc)
+        safe_err = str(exc).replace(TG_BOT_TOKEN, "***") if TG_BOT_TOKEN else str(exc)
+        logger.warning("Telegram mirror failed (tenant=%s): %s", tenant.tenant_id, safe_err)
 
 
 @app.get("/health")
