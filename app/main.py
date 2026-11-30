@@ -162,7 +162,7 @@ def _format_parsed_response(parsed: VoiceAgentResponse, has_tg: bool) -> tuple[s
     voice_clean = clean_for_tts(parsed.voice_text)
     if not has_tg:
         return voice_clean, ""
-    tg_body = (parsed.telegram_text or "").strip() or voice_clean
+    tg_body = (parsed.telegram_text or "").strip()
     return voice_clean, tg_body
 
 
@@ -199,7 +199,7 @@ def parse_agent_response(raw_reply: str, has_tg: bool) -> tuple[str, str]:
     except Exception:
         logger.debug("Fallback to plain text response parsing")
         voice_clean = clean_for_tts(raw_reply)
-        return voice_clean, (raw_reply.strip() if has_tg else "")
+        return voice_clean, ""
 
 
 def build_agy_command(
@@ -317,7 +317,7 @@ async def chat_completions(
     raw_reply = await invoke_agy(tenant, user_text, history_lines=history_lines)
     has_tg = bool(TG_BOT_TOKEN and tenant.tg_chat_id)
     tts_reply, tg_text = parse_agent_response(raw_reply, has_tg=has_tg)
-    if has_tg:
+    if has_tg and tg_text:
         asyncio.create_task(send_telegram_mirror(tenant, user_text, tg_text))
 
     return {

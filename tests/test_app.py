@@ -107,7 +107,28 @@ def test_tenant_without_tg_chat_id_skips_telegram():
 def test_plain_text_fallback():
     voice, tg = main_mod.parse_agent_response("**Обычный** текст без JSON", has_tg=True)
     assert voice == "Обычный текст без JSON"
-    assert tg == "**Обычный** текст без JSON"
+    assert tg == ""
+
+
+def test_null_telegram_text_skips_telegram_even_when_configured():
+    main_mod.TG_BOT_TOKEN = "bot-secret"
+
+    async def fake_invoke(tenant, user_text, history_lines=None):
+        return '{"structured_output": {"voice_text": "Тринадцать.", "telegram_text": null}}'
+
+    mirror_mock = AsyncMock()
+    with (
+        patch.object(main_mod, "invoke_agy", side_effect=fake_invoke),
+        patch.object(main_mod, "send_telegram_mirror", new=mirror_mock),
+    ):
+        res = client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": "Bearer token-alex"},
+            json={"model": "judah-alice", "messages": [{"role": "user", "content": "Сколько будет 5 + 8"}]},
+        )
+    assert res.status_code == 200
+    assert res.json()["choices"][0]["message"]["content"] == "Тринадцать."
+    mirror_mock.assert_not_awaited()
 
 
 def test_dialogue_history_passed_to_agy():
