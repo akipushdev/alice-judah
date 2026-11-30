@@ -281,7 +281,7 @@ async def invoke_agy(tenant: TenantConfig, user_text: str, history_lines: list[s
 async def send_telegram_mirror(tenant: TenantConfig, user_text: str, tg_text: str) -> None:
     if not (TG_BOT_TOKEN and tenant.tg_chat_id and tg_text):
         return
-    msg = f"🎙 [Алиса -> Джуда | {tenant.name}]\nЗапрос: {user_text}\n\nОтвет: {tg_text}"
+    msg = f"🎙 Алиса\nЗапрос: {user_text}\n\nОтвет: {tg_text}"
     url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
