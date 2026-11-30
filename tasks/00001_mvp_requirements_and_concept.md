@@ -1,7 +1,7 @@
 # Task 00001: MVP голосового моста Джуды для Яндекс Станции (`alice-judah`)
 
 - **Статус:** `IN_PROGRESS`
-- **Фаза SDLC:** `Phase 1: Requirements` (ожидает подтверждения Александра перед переходом к Spec & Plan)
+- **Фаза SDLC:** `Phase 2: Spec & Plan` (ожидает ревью и команды на исполнение от Александра)
 
 ---
 
@@ -63,7 +63,39 @@
 
 ---
 
-## 5. Открытые вопросы к согласованию (Phase 1)
-1. **Триггерная фраза на колонке:** оставляем «Алиса, Джуда ...» / «Алиса, спроси Джуду ...»?
-2. **Таймаут ответа `agy`:** у колонки ограниченное время ожидания ответа (обычно ~15 - 20 сек). Для чтения контекста `agy` успеет, но для тяжёлых команд (`git pull + правка + push`) если `agy` не уложится в 15 сек, делаем ли в MVP быстрый режим: либо синхронное ожидание (до 20 - 30 сек), либо фоновое выполнение записи с мгновенным ответом «Принял, записываю»?
-3. **Дублирование в Telegram:** включаем `TG_MIRROR_ENABLED=true` с меткой `[Алиса -> Джуда]`?
+## 5. Spec & Plan (Архитектура и пошаговый план исполнения)
+
+### 5.1. Ключевые находки из исследования кода
+1. **Из `agy-telegram-bridge/bridge.py`:**
+   - Агент вызывается через `AGY_PATH --dangerously-skip-permissions --print-timeout 15m -p <prompt> [--conversation <ID>]` в `cwd=WORKSPACE_DIR` (`engram`).
+   - В `bridge.py` нет `asyncio.Lock` на параллельные вызовы `agy`, но в `alice-judah` он **обязателен**, чтобы два голосовых запроса не запустили `agy` одновременно в одной папке `engram`.
+   - Дублирование в Telegram нужно делать через прямой лёгкий `POST https://api.telegram.org/bot<TOKEN>/sendMessage` (`httpx`), без `aiogram` polling — чтобы не конфликтовать с работающим `agy-telegram-bridge`.
+2. **Из `quasar-bridge` (`v0.8.2`):**
+   - Использует `GET /v1/models` и `POST /v1/chat/completions` с заголовком `Authorization: Bearer <TOKEN>`.
+   - Имеет встроенный AirPlay, который **обязательно отключить** (`"airplay": {"disabled": true}`), так как на кухонной Мини 1 уже работает `Station AirPlay 0.3.0` (`Кухня`) на порту `7000`.
+   - В конфиге можно включить `"local_progress": {"enabled": true}` (чтобы колонка не молчала, если `agy` думает > 2 сек).
+3. **Из `vps-infra` (`Caddyfile` + `caddy/docker-compose.yml`):**
+   - Caddy работает в Docker-сети `web` (`external: true`) и проксирует домены на `<container>:8000` (обновляется командой `ssh vps-main reload-caddy`).
+   - Для управления через **Portainer + CI/CD** `alice-judah` упаковывается в Docker (`alice-judah-app-1:8000` в сети `web`), а бинарник `agy` на хосте `vps-main` вызывается либо напрямую (при `systemd`), либо через локальный SSH-вызов на хост (`172.17.0.1` / `host.docker.internal`), чтобы не тащить зависимости `agy` и `~/.gemini` в контейнер.
+
+### 5.2. Пошаговый план работ (Execution Plan)
+
+1. **Реализация сервиса `alice-judah` (`~/Projects/my/alice-judah/`):**
+   - `app/main.py` (FastAPI):
+     - Проверка `Authorization: Bearer <VOICE_API_TOKEN>`.
+     - `GET /health`, `GET /v1/models` (`judah-alice`).
+     - `POST /v1/chat/completions`: извлечение последнего сообщения пользователя (и при необходимости истории), склейка с системным промптом `[SOURCE: YANDEX_ALICE_SPEAKER | MODE: VOICE_TTS]`, постановка в `asyncio.Lock`, запуск `agy` (локально или через SSH-раннер на хост), очистка ответа от остатков Markdown/ссылок для чистого TTS, возврат OpenAI-совместимого JSON.
+     - Фоновое дублирование в Telegram (`httpx` `sendMessage` с префиксом `[Алиса -> Джуда]`).
+   - `requirements.txt`, `Dockerfile`, `docker-compose.yml` (сеть `web`, порт `8000`).
+   - Тесты (`pytest` с моком `agy` — проверка авторизации, `/v1/models`, `/v1/chat/completions`, чистки Markdown).
+2. **Конфигурация Caddy в `vps-infra` (`~/Projects/my/vps-infra/caddy/Caddyfile`):**
+   - Добавить блок `judah-voice.apps.aipush.dev` -> `reverse_proxy alice-judah-app-1:8000`.
+   - Закоммитить и запушить `vps-infra`, обновить Caddy на VPS (`ssh vps-main reload-caddy`).
+3. **Деплой `alice-judah` на VPS (через GitHub + Portainer / CI/CD):**
+   - Запушить `alice-judah` на GitHub, поднять стек в Portainer (с `.env` переменными) и проверить `https://judah-voice.apps.aipush.dev/health`.
+4. **Установка `Quasar Bridge v0.8.2` на кухонную Мини 1 (`192.168.100.39`):**
+   - Установить `quasar-bridge-linux-arm64.tar.gz` по SSH (`:2222`).
+   - Прописать `base_url = https://judah-voice.apps.aipush.dev/v1`, Bearer-токен, модель `judah-alice`, `"airplay": {"disabled": true}`, правило маршрутизации на префикс `джуда` -> `llm` (всё остальное -> `yandex`).
+5. **Живая верификация (Verification):**
+   - Проверка `Station AirPlay` (`Кухня`) и обычной Алисы («погода», «таймер»).
+   - Голосовой тест: «Алиса, Джуда: что у меня сегодня в фокусе?» и «Алиса, Джуда: запиши в поток тест голосовой связи».
