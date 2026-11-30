@@ -155,3 +155,28 @@ def test_prompt_loader_versions():
     rendered = v2.render(max_chars=450)
     assert "450" in rendered
     assert "VoiceAgentResponse" == v2.output_schema
+
+
+def test_parse_agy_json_envelope_structured_output():
+    envelope = (
+        '{"conversation_id":"495dd19e-446f-4d9c-a7b5-906e017b6316",'
+        '"status":"SUCCESS",'
+        '"response":"{\\"telegram_text\\":null,\\"voice_text\\":\\"Тест прошёл успешно.\\"}\\n",'
+        '"structured_output":{"telegram_text":"**Детали** в TG","voice_text":"**Тест** прошёл."}}'
+    )
+    voice, tg = main_mod.parse_agent_response(envelope, has_tg=True)
+    assert voice == "Тест прошёл."
+    assert tg == "**Детали** в TG"
+
+
+def test_build_agy_command_json_schema():
+    tenant = main_mod.TENANTS_BY_TOKEN["token-alex"]
+    with patch.object(main_mod, "AGY_EXEC_MODE", "local"):
+        cmd, _ = main_mod.build_agy_command(tenant, "Привет")
+        assert "--output-format" in cmd
+        assert "json" in cmd
+        assert "--json-schema" in cmd
+        assert main_mod.VOICE_RESPONSE_JSON_SCHEMA in cmd
+
+        cmd_plain, _ = main_mod.build_agy_command(tenant, "Привет", use_json_schema=False)
+        assert "--json-schema" not in cmd_plain

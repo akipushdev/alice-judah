@@ -71,6 +71,13 @@ class VoiceAgentResponse(BaseModel):
     telegram_text: str | None = None
 
 
+VOICE_RESPONSE_JSON_SCHEMA = json.dumps(
+    VoiceAgentResponse.model_json_schema(),
+    ensure_ascii=False,
+    separators=(",", ":"),
+)
+
+
 def load_tenants(raw_json: str | None = None) -> dict[str, TenantConfig]:
     """Parse TENANTS_JSON into a {token: TenantConfig} lookup table."""
     raw = (raw_json if raw_json is not None else os.getenv("TENANTS_JSON", "")).strip()
@@ -149,9 +156,33 @@ def clean_for_tts(text: str) -> str:
     return cleaned
 
 
+def _format_parsed_response(parsed: VoiceAgentResponse, has_tg: bool) -> tuple[str, str]:
+    voice_clean = clean_for_tts(parsed.voice_text)
+    if not has_tg:
+        return voice_clean, ""
+    tg_body = (parsed.telegram_text or "").strip() or voice_clean
+    return voice_clean, tg_body
+
+
 def parse_agent_response(raw_reply: str, has_tg: bool) -> tuple[str, str]:
-    """Parse structured Pydantic JSON response from agy with plain-text fallback."""
+    """Parse agy JSON envelope / structured Pydantic JSON with plain-text fallback."""
     candidate = raw_reply.strip()
+
+    try:
+        envelope = json.loads(candidate)
+    except Exception:
+        envelope = None
+
+    if isinstance(envelope, dict):
+        if isinstance(envelope.get("structured_output"), dict):
+            try:
+                parsed = VoiceAgentResponse.model_validate(envelope["structured_output"])
+                return _format_parsed_response(parsed, has_tg)
+            except Exception:
+                pass
+        if isinstance(envelope.get("response"), str):
+            candidate = envelope["response"].strip()
+
     fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", candidate, flags=re.S)
     if fence_match:
         candidate = fence_match.group(1).strip()
@@ -162,27 +193,34 @@ def parse_agent_response(raw_reply: str, has_tg: bool) -> tuple[str, str]:
 
     try:
         parsed = VoiceAgentResponse.model_validate_json(candidate)
-        voice_clean = clean_for_tts(parsed.voice_text)
-        if not has_tg:
-            return voice_clean, ""
-        tg_body = (parsed.telegram_text or "").strip() or voice_clean
-        return voice_clean, tg_body
+        return _format_parsed_response(parsed, has_tg)
     except Exception:
         logger.debug("Fallback to plain text response parsing")
         voice_clean = clean_for_tts(raw_reply)
         return voice_clean, (raw_reply.strip() if has_tg else "")
 
 
-def build_agy_command(tenant: TenantConfig, prompt: str) -> tuple[list[str], str | None]:
+def build_agy_command(
+    tenant: TenantConfig,
+    prompt: str,
+    use_json_schema: bool | None = None,
+) -> tuple[list[str], str | None]:
     """Build subprocess argv and optional cwd for the tenant's workspace."""
+    if use_json_schema is None:
+        use_json_schema = (
+            not tenant.system_prompt.strip()
+            and PROMPT_TEMPLATE.output_schema == "VoiceAgentResponse"
+        )
+
     agy_args = [
         AGY_PATH,
         "--dangerously-skip-permissions",
         "--print-timeout",
         f"{max(AGY_TIMEOUT_SECONDS, 60)}s",
-        "-p",
-        prompt,
     ]
+    if use_json_schema:
+        agy_args.extend(["--output-format", "json", "--json-schema", VOICE_RESPONSE_JSON_SCHEMA])
+    agy_args.extend(["-p", prompt])
     if tenant.conversation_id:
         agy_args.extend(["--conversation", tenant.conversation_id])
 
