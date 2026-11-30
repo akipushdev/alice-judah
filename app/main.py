@@ -19,6 +19,8 @@ from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
+from app.prompt_loader import load_prompt
+
 load_dotenv()
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -29,21 +31,14 @@ HOST_SSH_TARGET = os.getenv("HOST_SSH_TARGET", "agent@host.docker.internal").str
 HOST_SSH_KEY = os.getenv("HOST_SSH_KEY", "/app/keys/id_ed25519").strip()
 AGY_PATH = os.getenv("AGY_PATH", "/home/agent/.local/bin/agy").strip()
 AGY_TIMEOUT_SECONDS = int(os.getenv("AGY_TIMEOUT_SECONDS", "180"))
+PROMPT_VERSION = os.getenv("PROMPT_VERSION", "v2").strip()
+VOICE_MAX_CHARS = int(os.getenv("VOICE_MAX_CHARS", "450"))
 TG_BOT_TOKEN = os.getenv("TG_BOT_TOKEN", "").strip()
 
 MODEL_ID = "judah-alice"
 
-DEFAULT_VOICE_SYSTEM_PROMPT = """[SOURCE: YANDEX_ALICE_SPEAKER | MODE: VOICE_TTS]
-Ты отвечаешь через умную колонку Яндекс Станция (Алиса).
-Твой ответ будет распарсен программно, а поле voice_text сразу озвучено вслух синтезом речи Алисы.
-
-Правила:
-1. Поле voice_text должно быть коротким (строго не более 450 символов), живым разговорным языком.
-2. СТРОГО ЗАПРЕЩЕНО в voice_text: Markdown (звёздочки, решётки, бэктики), таблицы, списки с буллитами, URL, пути к файлам (file://...) и технические коды. Пиши числа и время так, чтобы удобно читалось вслух.
-3. Если тебя просят что-то запомнить, записать в поток, обновить контекст, поставить задачу или занести событие - выполняй это в своей текущей рабочей папке. Синхронизируй изменения с Git (git pull --rebase, commit, push) ТОЛЬКО если текущая рабочая папка является Git-репозиторием (есть .git).
-4. ВСЕГДА возвращай ТОЛЬКО валидный JSON строго по схеме без пояснений вокруг:
-{"voice_text": "короткий текст для озвучки Алисой (<= 450 символов)", "telegram_text": null}
-Поле telegram_text заполняй строкой с подробным ответом ТОЛЬКО если пользователь явно попросил отправить ответ или детали в Telegram (в этом случае в voice_text напиши короткое подтверждение вроде 'Отправил ответ в Telegram'). Иначе оставляй telegram_text равным null."""
+PROMPT_TEMPLATE = load_prompt("voice_system", version=PROMPT_VERSION)
+DEFAULT_VOICE_SYSTEM_PROMPT = PROMPT_TEMPLATE.render(max_chars=VOICE_MAX_CHARS)
 
 app = FastAPI(title="alice-judah", version="0.2.0")
 security = HTTPBearer(auto_error=False)

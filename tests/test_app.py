@@ -141,3 +141,17 @@ def test_dialogue_history_passed_to_agy():
         "Пользователь: Что у меня на сегодня?",
         "Ассистент: У тебя три задачи.",
     ]
+
+
+def test_prompt_loader_versions():
+    from app.prompt_loader import load_prompt
+
+    v1 = load_prompt("voice_system", "v1")
+    assert v1.version == "1.0.0"
+    assert "300 - 400" in v1.render()
+
+    v2 = load_prompt("voice_system", "v2")
+    assert v2.version == "2.0.0"
+    rendered = v2.render(max_chars=450)
+    assert "450" in rendered
+    assert "VoiceAgentResponse" == v2.output_schema
