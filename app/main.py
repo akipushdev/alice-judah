@@ -31,13 +31,13 @@ HOST_SSH_TARGET = os.getenv("HOST_SSH_TARGET", "agent@host.docker.internal").str
 HOST_SSH_KEY = os.getenv("HOST_SSH_KEY", "/app/keys/id_ed25519").strip()
 AGY_PATH = os.getenv("AGY_PATH", "/home/agent/.local/bin/agy").strip()
 AGY_TIMEOUT_SECONDS = int(os.getenv("AGY_TIMEOUT_SECONDS", "180"))
-PROMPT_VERSION = os.getenv("PROMPT_VERSION", "v2").strip()
+VOICE_SYSTEM_PROMPT_VERSION = os.getenv("VOICE_SYSTEM_PROMPT_VERSION", "v2").strip()
 VOICE_MAX_CHARS = int(os.getenv("VOICE_MAX_CHARS", "450"))
 TG_BOT_TOKEN = os.getenv("TG_BOT_TOKEN", "").strip()
 
 MODEL_ID = "judah-alice"
 
-PROMPT_TEMPLATE = load_prompt("voice_system", version=PROMPT_VERSION)
+PROMPT_TEMPLATE = load_prompt("voice_system", version=VOICE_SYSTEM_PROMPT_VERSION)
 DEFAULT_VOICE_SYSTEM_PROMPT = PROMPT_TEMPLATE.render(max_chars=VOICE_MAX_CHARS)
 
 app = FastAPI(title="alice-judah", version="0.2.0")

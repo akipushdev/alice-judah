@@ -9,7 +9,7 @@ services:
       - HOST_SSH_KEY=${HOST_SSH_KEY:-/app/keys/id_ed25519}
       - AGY_PATH=${AGY_PATH:-/home/agent/.local/bin/agy}
       - AGY_TIMEOUT_SECONDS=${AGY_TIMEOUT_SECONDS:-180}
-      - PROMPT_VERSION=${PROMPT_VERSION:-v2}
+      - VOICE_SYSTEM_PROMPT_VERSION=${VOICE_SYSTEM_PROMPT_VERSION:-v2}
       - VOICE_MAX_CHARS=${VOICE_MAX_CHARS:-450}
       - TG_BOT_TOKEN=${TG_BOT_TOKEN:-}
     volumes:
