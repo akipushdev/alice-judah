@@ -8,6 +8,7 @@ services:
       - HOST_SSH_TARGET=${HOST_SSH_TARGET:-agent@host.docker.internal}
       - HOST_SSH_KEY=${HOST_SSH_KEY:-/app/keys/id_ed25519}
       - AGY_PATH=${AGY_PATH:-/home/agent/.local/bin/agy}
+      - AGY_MODEL=${AGY_MODEL:-gemini-4-hydrogen-medium}
       - AGY_TIMEOUT_SECONDS=${AGY_TIMEOUT_SECONDS:-180}
       - VOICE_SYSTEM_PROMPT_VERSION=${VOICE_SYSTEM_PROMPT_VERSION:-v2}
       - VOICE_MAX_CHARS=${VOICE_MAX_CHARS:-450}

@@ -33,6 +33,7 @@ AGY_EXEC_MODE = os.getenv("AGY_EXEC_MODE", "ssh").strip().lower()
 HOST_SSH_TARGET = os.getenv("HOST_SSH_TARGET", "agent@host.docker.internal").strip()
 HOST_SSH_KEY = os.getenv("HOST_SSH_KEY", "/app/keys/id_ed25519").strip()
 AGY_PATH = os.getenv("AGY_PATH", "/home/agent/.local/bin/agy").strip()
+AGY_MODEL = os.getenv("AGY_MODEL", "gemini-4-hydrogen-medium").strip()
 AGY_TIMEOUT_SECONDS = int(os.getenv("AGY_TIMEOUT_SECONDS", "180"))
 VOICE_SYSTEM_PROMPT_VERSION = os.getenv("VOICE_SYSTEM_PROMPT_VERSION", "v2").strip()
 VOICE_MAX_CHARS = int(os.getenv("VOICE_MAX_CHARS", "450"))
@@ -280,6 +281,8 @@ def build_agy_command(
         "--print-timeout",
         f"{max(AGY_TIMEOUT_SECONDS, 60)}s",
     ]
+    if AGY_MODEL:
+        agy_args.extend(["--model", AGY_MODEL])
     if use_json_schema:
         agy_args.extend(["--output-format", "json", "--json-schema", VOICE_RESPONSE_JSON_SCHEMA])
     agy_args.extend(["-p", prompt])

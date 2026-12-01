@@ -189,6 +189,8 @@ def test_build_agy_command_json_schema():
     tenant = main_mod.TENANTS_BY_TOKEN["token-alex"]
     with patch.object(main_mod, "AGY_EXEC_MODE", "local"):
         cmd, _ = main_mod.build_agy_command(tenant, "Привет")
+        assert "--model" in cmd
+        assert main_mod.AGY_MODEL in cmd
         assert "--output-format" in cmd
         assert "json" in cmd
         assert "--json-schema" in cmd
