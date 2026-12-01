@@ -21,6 +21,15 @@ services:
       - "host.docker.internal:host-gateway"
     networks:
       - web
+    labels:
+      caddy: judah-voice.apps.aipush.dev
+      caddy.reverse_proxy: "{{upstreams 8000}}"
+      caddy.reverse_proxy.transport: http
+      caddy.reverse_proxy.transport.read_timeout: 200s
+      caddy.reverse_proxy.transport.response_header_timeout: 200s
+      caddy.header.Strict-Transport-Security: "max-age=31536000; includeSubDomains"
+      caddy.header.X-Content-Type-Options: "nosniff"
+      caddy.header.X-Frame-Options: "DENY"
     restart: unless-stopped
 
 networks:
